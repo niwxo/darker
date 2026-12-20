@@ -1,0 +1,495 @@
+name: Build Darker APK
+on:
+  workflow_dispatch:
+  push:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+      - name: Create app files
+        run: |
+          cat > settings.gradle.kts <<'EOF_DARKER'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "Darker"
+          include(":app")
+          EOF_DARKER
+          cat > build.gradle.kts <<'EOF_DARKER'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF_DARKER
+          cat > gradle.properties <<'EOF_DARKER'
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=true
+          EOF_DARKER
+          mkdir -p app
+          cat > app/build.gradle.kts <<'EOF_DARKER'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.example.darker"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.example.darker"
+                  minSdk = 24
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+
+          dependencies {
+              implementation("androidx.appcompat:appcompat:1.6.1")
+              implementation("androidx.core:core-ktx:1.13.1")
+          }
+          EOF_DARKER
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'EOF_DARKER'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+              <uses-permission android:name="android.permission.WRITE_SETTINGS"/>
+
+              <application
+                  android:allowBackup="true"
+                  android:label="Darker"
+                  android:theme="@style/Theme.AppCompat.DayNight.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".DimService"
+                      android:exported="false"
+                      android:foregroundServiceType="specialUse">
+                      <property
+                          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                          android:value="screen_dimmer"/>
+                  </service>
+              </application>
+          </manifest>
+          EOF_DARKER
+          mkdir -p app/src/main/java/com/example/darker
+          cat > app/src/main/java/com/example/darker/MainActivity.kt <<'EOF_DARKER'
+          package com.example.darker
+
+          import android.Manifest
+          import android.content.Intent
+          import android.content.SharedPreferences
+          import android.content.pm.PackageManager
+          import android.content.res.ColorStateList
+          import android.graphics.Color
+          import android.graphics.drawable.GradientDrawable
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.text.SpannableString
+          import android.text.Spanned
+          import android.text.style.ForegroundColorSpan
+          import android.text.style.RelativeSizeSpan
+          import android.view.Gravity
+          import android.view.View
+          import android.view.ViewGroup
+          import android.widget.*
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.core.view.ViewCompat
+          import androidx.core.view.WindowInsetsCompat
+
+          class MainActivity : AppCompatActivity() {
+
+              private val TEAL = Color.parseColor("#80CBC4")
+              private val RED = Color.parseColor("#E53935")
+              private val MP = ViewGroup.LayoutParams.MATCH_PARENT
+              private val WC = ViewGroup.LayoutParams.WRAP_CONTENT
+
+              private lateinit var prefs: SharedPreferences
+              private lateinit var percent: TextView
+              private lateinit var toggle: Button
+              private var isOn = false
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  supportActionBar?.hide()
+                  prefs = getSharedPreferences("darker", MODE_PRIVATE)
+
+                  val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+                  ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+                      val b = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+                      v.setPadding(b.left, b.top, b.right, b.bottom)
+                      insets
+                  }
+
+                  val col = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(0, 0, 0, dp(120))
+                  }
+                  root.addView(ScrollView(this).apply { addView(col) }, FrameLayout.LayoutParams(MP, MP))
+
+                  col.addView(TextView(this).apply {
+                      text = "Darker"; textSize = 24f; setTextColor(Color.WHITE)
+                      setBackgroundColor(Color.parseColor("#333333"))
+                      setPadding(dp(16), dp(16), dp(16), dp(16))
+                  })
+                  col.addView(TextView(this).apply {
+                      text = "Slide to adjust brightness"; textSize = 16f
+                      setTextColor(Color.parseColor("#BBBBBB"))
+                      setPadding(dp(20), dp(20), dp(20), 0)
+                  })
+
+                  val seek = SeekBar(this).apply {
+                      max = 99
+                      progress = prefs.getInt("brightness", 50) - 1
+                      progressTintList = ColorStateList.valueOf(TEAL)
+                      thumbTintList = ColorStateList.valueOf(TEAL)
+                      setPadding(dp(24), dp(24), dp(24), dp(24))
+                  }
+                  col.addView(seek, LinearLayout.LayoutParams(MP, WC))
+
+                  percent = TextView(this).apply {
+                      gravity = Gravity.CENTER
+                      textSize = 110f
+                      setTextColor(Color.WHITE)
+                      setPadding(0, dp(8), 0, dp(8))
+                  }
+                  col.addView(percent, LinearLayout.LayoutParams(MP, WC))
+                  showPercent(prefs.getInt("brightness", 50))
+
+                  col.addView(divider(), LinearLayout.LayoutParams(MP, dp(2)).apply {
+                      setMargins(dp(16), dp(8), dp(16), dp(8))
+                  })
+
+                  val labels = listOf(
+                      "Lower brightness to hardware minimum",
+                      "Enable color filter (warm tint)",
+                      "Keep status bar brightness",
+                      "Dim capacitive button lights (experimental)"
+                  )
+                  labels.forEachIndexed { i, label ->
+                      col.addView(CheckBox(this).apply {
+                          text = label; textSize = 18f; setTextColor(Color.WHITE)
+                          buttonTintList = ColorStateList.valueOf(Color.WHITE)
+                          isChecked = prefs.getBoolean("cb$i", false)
+                          setPadding(dp(8), dp(12), dp(8), dp(12))
+                          setOnCheckedChangeListener { _, checked ->
+                              prefs.edit().putBoolean("cb$i", checked).apply()
+                              if (i == 0 && checked && !Settings.System.canWrite(this@MainActivity)) {
+                                  startActivity(
+                                      Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName"))
+                                  )
+                              }
+                              if (isOn) sendUpdate()
+                          }
+                      }, LinearLayout.LayoutParams(MP, WC).apply { setMargins(dp(16), 0, dp(16), 0) })
+                  }
+
+                  col.addView(divider(), LinearLayout.LayoutParams(MP, dp(2)).apply {
+                      setMargins(dp(16), dp(8), dp(16), dp(8))
+                  })
+
+                  col.addView(TextView(this).apply {
+                      text = "[ Custom Notification Buttons ]"
+                      textSize = 18f; setTextColor(Color.parseColor("#DDDDDD"))
+                      setPadding(dp(20), dp(16), dp(20), dp(8))
+                  })
+                  val row = LinearLayout(this).apply { setPadding(dp(12), 0, dp(12), 0) }
+                  listOf("Stop", "Pause", "None").forEach {
+                      row.addView(makeSpinner(it), LinearLayout.LayoutParams(0, WC, 1f))
+                  }
+                  col.addView(row, LinearLayout.LayoutParams(MP, WC))
+
+                  toggle = Button(this).apply {
+                      textSize = 20f
+                      setTextColor(Color.WHITE)
+                      setOnClickListener { onToggle() }
+                  }
+                  root.addView(
+                      toggle,
+                      FrameLayout.LayoutParams(dp(110), dp(64), Gravity.BOTTOM or Gravity.START)
+                          .apply { setMargins(dp(20), 0, 0, dp(24)) }
+                  )
+
+                  seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                      override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                          val b = p + 1
+                          prefs.edit().putInt("brightness", b).apply()
+                          showPercent(b)
+                          if (isOn) sendUpdate()
+                      }
+                      override fun onStartTrackingTouch(s: SeekBar?) {}
+                      override fun onStopTrackingTouch(s: SeekBar?) {}
+                  })
+
+                  setContentView(root)
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  isOn = DimService.running
+                  styleToggle()
+              }
+
+              private fun divider() = View(this).apply { setBackgroundColor(RED) }
+
+              private fun makeSpinner(default: String): Spinner {
+                  val items = listOf("Stop", "Pause", "Resume", "None")
+                  val ad = object : ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, items) {
+                      override fun getView(p: Int, v: View?, g: ViewGroup): View =
+                          (super.getView(p, v, g) as TextView).apply { setTextColor(Color.WHITE); textSize = 18f }
+
+                      override fun getDropDownView(p: Int, v: View?, g: ViewGroup): View =
+                          (super.getDropDownView(p, v, g) as TextView).apply {
+                              setTextColor(Color.WHITE)
+                              setBackgroundColor(Color.parseColor("#333333"))
+                              setPadding(dp(16), dp(12), dp(16), dp(12))
+                          }
+                  }
+                  return Spinner(this).apply { adapter = ad; setSelection(items.indexOf(default)) }
+              }
+
+              private fun showPercent(b: Int) {
+                  val s = SpannableString("$b%")
+                  s.setSpan(RelativeSizeSpan(0.4f), s.length - 1, s.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                  s.setSpan(ForegroundColorSpan(Color.GRAY), s.length - 1, s.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                  percent.text = s
+              }
+
+              private fun styleToggle() {
+                  toggle.text = if (isOn) "ON" else "OFF"
+                  toggle.background = GradientDrawable().apply {
+                      cornerRadius = dp(12).toFloat()
+                      setColor(if (isOn) Color.parseColor("#26A69A") else Color.parseColor("#555555"))
+                  }
+              }
+
+              private fun onToggle() {
+                  if (!isOn) {
+                      if (!Settings.canDrawOverlays(this)) {
+                          Toast.makeText(
+                              this,
+                              "Turn on \"Display over other apps\" for Darker, then come back and tap ON again",
+                              Toast.LENGTH_LONG
+                          ).show()
+                          startActivity(
+                              Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                          )
+                          return
+                      }
+                      if (Build.VERSION.SDK_INT >= 33 &&
+                          checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                      ) {
+                          requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+                      }
+                      isOn = true
+                      sendUpdate()
+                  } else {
+                      isOn = false
+                      startService(Intent(this, DimService::class.java).setAction(DimService.ACTION_STOP))
+                  }
+                  styleToggle()
+              }
+
+              private fun sendUpdate() {
+                  val i = Intent(this, DimService::class.java)
+                  if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+              }
+          }
+          EOF_DARKER
+          mkdir -p app/src/main/java/com/example/darker
+          cat > app/src/main/java/com/example/darker/DimService.kt <<'EOF_DARKER'
+          package com.example.darker
+
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.app.Service
+          import android.content.Intent
+          import android.content.SharedPreferences
+          import android.content.pm.ServiceInfo
+          import android.graphics.Color
+          import android.graphics.PixelFormat
+          import android.os.Build
+          import android.os.IBinder
+          import android.provider.Settings
+          import android.view.Gravity
+          import android.view.View
+          import android.view.WindowManager
+
+          class DimService : Service() {
+
+              companion object {
+                  const val ACTION_STOP = "com.example.darker.STOP"
+                  @Volatile var running = false
+              }
+
+              private lateinit var wm: WindowManager
+              private lateinit var prefs: SharedPreferences
+              private var overlay: View? = null
+
+              override fun onBind(intent: Intent?): IBinder? = null
+
+              override fun onCreate() {
+                  super.onCreate()
+                  wm = getSystemService(WINDOW_SERVICE) as WindowManager
+                  prefs = getSharedPreferences("darker", MODE_PRIVATE)
+              }
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  if (intent?.action == ACTION_STOP) {
+                      shutDown()
+                      return START_NOT_STICKY
+                  }
+                  if (Build.VERSION.SDK_INT >= 34) {
+                      startForeground(1, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                  } else {
+                      startForeground(1, buildNotification())
+                  }
+                  running = true
+                  showOrUpdate()
+                  applyHardwareMin(prefs.getBoolean("cb0", false))
+                  return START_STICKY
+              }
+
+              private fun showOrUpdate() {
+                  val b = prefs.getInt("brightness", 50)
+                  // Android blocks touches through overlays darker than 80%,
+                  // so the overlay goes from 0% to 80% dark across the slider.
+                  val dim = 0.8f * (100 - b) / 99f
+                  val tint = prefs.getBoolean("cb1", false)
+                  val keepBar = prefs.getBoolean("cb2", false)
+
+                  val v = overlay ?: View(this).also { overlay = it }
+                  v.setBackgroundColor(if (tint) Color.rgb(35, 12, 0) else Color.BLACK)
+
+                  val lp = WindowManager.LayoutParams(
+                      WindowManager.LayoutParams.MATCH_PARENT,
+                      WindowManager.LayoutParams.MATCH_PARENT,
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                              WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                              WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                              WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                      PixelFormat.TRANSLUCENT
+                  )
+                  lp.gravity = Gravity.TOP or Gravity.START
+                  lp.alpha = dim
+                  lp.y = if (keepBar) statusBarHeight() else 0
+
+                  if (v.parent == null) wm.addView(v, lp) else wm.updateViewLayout(v, lp)
+              }
+
+              private fun statusBarHeight(): Int {
+                  val id = resources.getIdentifier("status_bar_height", "dimen", "android")
+                  return if (id > 0) resources.getDimensionPixelSize(id) else 0
+              }
+
+              private fun applyHardwareMin(min: Boolean) {
+                  if (!Settings.System.canWrite(this)) return
+                  val cr = contentResolver
+                  if (min) {
+                      if (!prefs.contains("saved_b")) {
+                          prefs.edit()
+                              .putInt("saved_b", Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS, 128))
+                              .putInt("saved_m", Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, 0))
+                              .apply()
+                      }
+                      Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, 0)
+                      Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, 0)
+                  } else {
+                      restoreBrightness()
+                  }
+              }
+
+              private fun restoreBrightness() {
+                  if (!prefs.contains("saved_b") || !Settings.System.canWrite(this)) return
+                  val cr = contentResolver
+                  Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, prefs.getInt("saved_m", 0))
+                  Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, prefs.getInt("saved_b", 128))
+                  prefs.edit().remove("saved_b").remove("saved_m").apply()
+              }
+
+              private fun shutDown() {
+                  overlay?.let { if (it.parent != null) wm.removeView(it) }
+                  overlay = null
+                  restoreBrightness()
+                  running = false
+                  stopForeground(STOP_FOREGROUND_REMOVE)
+                  stopSelf()
+              }
+
+              override fun onDestroy() {
+                  overlay?.let { if (it.parent != null) wm.removeView(it) }
+                  overlay = null
+                  running = false
+                  super.onDestroy()
+              }
+
+              private fun buildNotification(): Notification {
+                  val nm = getSystemService(NotificationManager::class.java)
+                  if (Build.VERSION.SDK_INT >= 26) {
+                      nm.createNotificationChannel(
+                          NotificationChannel("darker", "Darker", NotificationManager.IMPORTANCE_LOW)
+                      )
+                  }
+                  val stop = PendingIntent.getService(
+                      this, 0,
+                      Intent(this, DimService::class.java).setAction(ACTION_STOP),
+                      PendingIntent.FLAG_IMMUTABLE
+                  )
+                  val open = PendingIntent.getActivity(
+                      this, 1, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+                  )
+                  val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, "darker")
+                  else Notification.Builder(this)
+                  return builder
+                      .setSmallIcon(android.R.drawable.ic_menu_view)
+                      .setContentTitle("Darker is on")
+                      .setContentIntent(open)
+                      .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stop)
+                      .setOngoing(true)
+                      .build()
+              }
+          }
+          EOF_DARKER
+      - name: Build APK
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Darker-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
